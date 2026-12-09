@@ -10,7 +10,7 @@ on:
 jobs:
   build_and_deploy:
     name: Build and Deploy to Pantheon
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: github.ref_name == 'develop' && !(startsWith(github.event.head_commit.message, 'Merge pull request') && contains(github.event.head_commit.message, '/feature/multidev/')) || (startsWith(github.ref_name, 'feature/multidev/') && github.event.created != true)
     steps:
       - name: Checkout Repository

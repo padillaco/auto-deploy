@@ -50,25 +50,25 @@ runs:
           echo 'Invalid branch detection for Pantheon code promotion.' >&2
           exit 1
         fi
-    - name: Install Terminus
-      shell: bash
-      run: |
-        mkdir -p /tmp/terminus && cd /tmp/terminus
-        curl -L "https://github.com/pantheon-systems/terminus/releases/download/3.5.2/terminus.phar" --output terminus
-        chmod +x terminus
-        sudo mv terminus /usr/local/bin/terminus
-    
-    - name: Authenticate with Terminus
-      shell: bash
-      run: terminus auth:login --machine-token=${{ inputs.pantheon_machine_token }}
+    - name: Install and authenticate Terminus
+      uses: pantheon-systems/terminus-github-actions@v1
+      with:
+        pantheon-machine-token: ${{ inputs.pantheon_machine_token }}
+        disable-cache: true
     
     - name: Pantheon Deploy Code from ${{ steps.pantheon-env.outputs.pantheon_env_from }} to ${{ steps.pantheon-env.outputs.pantheon_env_to }}
+      env:
+        PANTHEON_SITE_SLUG: ${{ inputs.pantheon_site_slug }}
+        PANTHEON_ENV_FROM: ${{ steps.pantheon-env.outputs.pantheon_env_from }}
+        PANTHEON_ENV_TO: ${{ steps.pantheon-env.outputs.pantheon_env_to }}
+        IS_MULTIDEV: ${{ steps.pantheon-env.outputs.is_multidev }}
       shell: bash
       run: |
-        echo "Promoting code from ${{ steps.pantheon-env.outputs.pantheon_env_from }} to ${{ steps.pantheon-env.outputs.pantheon_env_to }}."
+        set -euo pipefail
+        echo "Promoting code from $PANTHEON_ENV_FROM to $PANTHEON_ENV_TO."
 
-        if [[ "${{ steps.pantheon-env.outputs.is_multidev }}" == "true" && "${{ steps.pantheon-env.outputs.pantheon_env_to }}" == "dev" ]]; then
-          terminus multidev:merge-to-dev ${{ inputs.pantheon_site_slug }}.${{ steps.pantheon-env.outputs.pantheon_env_from }}
+        if [[ "$IS_MULTIDEV" == "true" && "$PANTHEON_ENV_TO" == "dev" ]]; then
+          terminus multidev:merge-to-dev "$PANTHEON_SITE_SLUG.$PANTHEON_ENV_FROM"
         else
-          terminus env:deploy ${{ inputs.pantheon_site_slug }}.${{ steps.pantheon-env.outputs.pantheon_env_to }} --note="$(git log -1 --pretty=%B)"
+          terminus env:deploy "$PANTHEON_SITE_SLUG.$PANTHEON_ENV_TO" --note="$(git log -1 --pretty=%B)" --yes --no-interaction
         fi

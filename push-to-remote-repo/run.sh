@@ -25,11 +25,11 @@ echo "$COMMIT_MESSAGE" > "${SCRATCH}/commit.message"
 mkdir -p ~/.ssh
 chmod 700 ~/.ssh
 
-# Write the private key to a file, interpret any escaped newlines
+# Write the private key without interpreting shell escape sequences.
 if [ "${SSH_PRIVATE_KEY}" != "" ]; then
-	echo -e "${SSH_PRIVATE_KEY}" > ~/.ssh/private_key
+	printf '%s\n' "${SSH_PRIVATE_KEY}" > ~/.ssh/private_key
 elif [ "${SSH_KEY}" != "" ]; then
-	echo -e "${SSH_KEY}" > ~/.ssh/private_key
+	printf '%s\n' "${SSH_KEY}" > ~/.ssh/private_key
 fi
 
 chmod 600 ~/.ssh/private_key

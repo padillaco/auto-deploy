@@ -12,8 +12,10 @@ on:
 jobs:
   create_multidev:
     name: Pantheon - Multidev Environment
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref_name, 'feature/multidev/')
+    runs-on: ubuntu-24.04
+    if: |
+      (github.event_name == 'create' && startsWith(github.ref_name, 'feature/multidev/')) ||
+      (github.event_name == 'delete' && startsWith(github.event.ref, 'feature/multidev/'))
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4.1.7
@@ -34,7 +36,7 @@ jobs:
           fi
 
       - name: Pantheon - ${{ steps.multidev-env.outputs.action_title }} Multidev Environment
-        uses: padillaco/auto-deploy/pantheon/multidev@v1
+        uses: padillaco/auto-deploy/pantheon/multidev@v1.2
         with:
           pantheon_site_slug: [pantheon-site-slug]
           pantheon_machine_token: ${{ secrets.PANTHEON_MACHINE_TOKEN }}

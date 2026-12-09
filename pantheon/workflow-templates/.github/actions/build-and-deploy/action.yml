@@ -12,20 +12,20 @@ runs:
   using: composite
   steps:
     - name: Checkout Repository
-      uses: actions/checkout@v4.1.7
+      uses: actions/checkout@v6.0.2
 
     - name: Setup Node
-      uses: actions/setup-node@v4.0.3
+      uses: actions/setup-node@v6.4.0
       with:
-        node-version: 20
+        node-version: 24
         cache: npm
-        cache-dependency-path: wp-content/themes/[theme-name]
+        cache-dependency-path: wp-content/themes/[theme-name]/package-lock.json
     
     - name: Install JS Dependencies and Build Theme Assets
       shell: bash
       run: |
         cd wp-content/themes/[theme-name]
-        npm i -ci 
+        npm ci
         npm run build
         rm -rf node_modules/
 

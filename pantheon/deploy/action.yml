@@ -51,7 +51,7 @@ runs:
         echo "name=$multidev_name" >> "$GITHUB_OUTPUT"
 
     - name: Push to Remote Repository
-      uses: padillaco/auto-deploy/push-to-remote-repo@v1
+      uses: padillaco/auto-deploy/push-to-remote-repo@v1.2
       with:
         base_directory: ${{ inputs.base_directory }}
         destination_directory: ${{ inputs.destination_directory }}

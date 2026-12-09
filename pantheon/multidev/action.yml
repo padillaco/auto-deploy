@@ -20,12 +20,18 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Validate Multidev Environment Name
+    - name: Validate Pantheon inputs
       env:
+        INPUT_PANTHEON_SITE_SLUG: ${{ inputs.pantheon_site_slug }}
         INPUT_MULTIDEV_ENV_NAME: ${{ inputs.multidev_env_name }}
+        INPUT_ACTION: ${{ inputs.action }}
       shell: bash
       run: |
         set -euo pipefail
+        if [[ ! "$INPUT_PANTHEON_SITE_SLUG" =~ ^[a-z0-9-]+$ ]]; then
+          echo 'The Pantheon site slug may contain only lowercase letters, numbers, and hyphens.' >&2
+          exit 1
+        fi
         if [[ ! "$INPUT_MULTIDEV_ENV_NAME" =~ ^[a-z0-9][a-z0-9-]{0,10}$ ]]; then
           echo 'The Multidev environment name must be a single lowercase segment of up to 11 letters, numbers, or hyphens.' >&2
           exit 1
@@ -33,25 +39,29 @@ runs:
           echo 'The Multidev environment name is reserved by Pantheon.' >&2
           exit 1
         fi
+        if [[ "$INPUT_ACTION" != create && "$INPUT_ACTION" != delete ]]; then
+          echo 'The action must be either create or delete.' >&2
+          exit 1
+        fi
 
-    - name: Install Terminus
-      shell: bash
-      run: |
-        mkdir -p /tmp/terminus && cd /tmp/terminus
-        curl -L "https://github.com/pantheon-systems/terminus/releases/download/3.5.2/terminus.phar" --output terminus
-        chmod +x terminus
-        sudo mv terminus /usr/local/bin/terminus
-
-    - name: Authenticate with Terminus
-      shell: bash
-      run: terminus auth:login --machine-token=${{ inputs.pantheon_machine_token }}
+    - name: Install and authenticate Terminus
+      uses: pantheon-systems/terminus-github-actions@v1
+      with:
+        pantheon-machine-token: ${{ inputs.pantheon_machine_token }}
+        disable-cache: true
 
     - name: Create Multidev Environment
       if: inputs.action == 'create'
+      env:
+        PANTHEON_SITE_SLUG: ${{ inputs.pantheon_site_slug }}
+        MULTIDEV_ENV_NAME: ${{ inputs.multidev_env_name }}
       shell: bash
-      run: terminus multidev:create --yes -- ${{ inputs.pantheon_site_slug }}.dev ${{ inputs.multidev_env_name }}
+      run: terminus multidev:create --yes -- "$PANTHEON_SITE_SLUG.dev" "$MULTIDEV_ENV_NAME"
 
     - name: Delete Multidev Environment
       if: inputs.action == 'delete'
+      env:
+        PANTHEON_SITE_SLUG: ${{ inputs.pantheon_site_slug }}
+        MULTIDEV_ENV_NAME: ${{ inputs.multidev_env_name }}
       shell: bash
-      run: terminus multidev:delete --delete-branch --yes -- ${{ inputs.pantheon_site_slug }}.${{ inputs.multidev_env_name }}
+      run: terminus multidev:delete --delete-branch --yes -- "$PANTHEON_SITE_SLUG.$MULTIDEV_ENV_NAME"
