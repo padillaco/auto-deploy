@@ -50,6 +50,11 @@ runs:
           echo 'Invalid branch detection for Pantheon code promotion.' >&2
           exit 1
         fi
+    - name: Set up PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: '8.3'
+
     - name: Install and authenticate Terminus
       uses: pantheon-systems/terminus-github-actions@v1
       with:
