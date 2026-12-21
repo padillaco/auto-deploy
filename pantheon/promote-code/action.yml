@@ -1,5 +1,5 @@
 name: Promote Pantheon Code
-description: Promote a Pantheon Multidev to Dev or promote code between Dev, Test, and Live, then wait for code sync.
+description: Promote a Pantheon Multidev to Dev or promote code between Dev, Test, and Live.
 author: padillaco
 branding:
   icon: cloud-lightning
@@ -19,10 +19,6 @@ inputs:
     description: Pantheon environment to promote to; inferred from pull-request branches for legacy callers.
     required: false
     default: ''
-  sync_timeout_minutes:
-    description: Maximum time to wait for Pantheon to finish the resulting code sync.
-    required: false
-    default: '30'
 runs:
   using: composite
   steps:
@@ -35,7 +31,6 @@ runs:
         INPUT_TARGET: ${{ inputs.target_environment }}
         HEAD_BRANCH: ${{ github.head_ref }}
         BASE_BRANCH: ${{ github.base_ref }}
-        TIMEOUT_MINUTES: ${{ inputs.sync_timeout_minutes }}
       run: |
         set -euo pipefail
         source="$INPUT_SOURCE"
@@ -43,10 +38,6 @@ runs:
         multidev=false
         if [[ ! "$SITE_SLUG" =~ ^[a-z0-9-]+$ ]]; then
           echo 'Pantheon site slug may contain only lowercase letters, numbers, and hyphens.' >&2
-          exit 1
-        fi
-        if [[ ! "$TIMEOUT_MINUTES" =~ ^[1-9][0-9]*$ ]]; then
-          echo 'Code-sync timeout must be a positive number of minutes.' >&2
           exit 1
         fi
         if [[ -z "$source" && -z "$target" ]]; then
@@ -83,11 +74,8 @@ runs:
           exit 1
         fi
 
-        wait_environment="$target"
-        if [[ "$multidev" == true ]]; then wait_environment=dev; fi
         echo "source=$source" >> "$GITHUB_OUTPUT"
         echo "target=$target" >> "$GITHUB_OUTPUT"
-        echo "wait_environment=$wait_environment" >> "$GITHUB_OUTPUT"
         echo "multidev=$multidev" >> "$GITHUB_OUTPUT"
 
     - name: Set up PHP
@@ -100,11 +88,6 @@ runs:
       with:
         pantheon-machine-token: ${{ inputs.pantheon_machine_token }}
         disable-cache: true
-
-    - name: Record Pantheon workflow start time
-      id: workflow-start
-      shell: bash
-      run: echo "epoch=$(date -u +%s)" >> "$GITHUB_OUTPUT"
 
     - name: Merge Multidev code to Dev
       if: steps.environments.outputs.multidev == 'true'
@@ -128,44 +111,3 @@ runs:
         SITE_SLUG: ${{ inputs.pantheon_site_slug }}
       run: terminus env:deploy "$SITE_SLUG.live" --note="$(git log -1 --pretty=%B)" --yes --no-interaction
 
-    - name: Wait for Pantheon code sync
-      shell: bash
-      env:
-        SITE_SLUG: ${{ inputs.pantheon_site_slug }}
-        WAIT_ENVIRONMENT: ${{ steps.environments.outputs.wait_environment }}
-        WORKFLOW_START: ${{ steps.workflow-start.outputs.epoch }}
-        TIMEOUT_MINUTES: ${{ inputs.sync_timeout_minutes }}
-      run: |
-        set -euo pipefail
-        log_file="$RUNNER_TEMP/pantheon-workflow-wait.log"
-        echo "Pantheon sync started: $SITE_SLUG.$WAIT_ENVIRONMENT (max ${TIMEOUT_MINUTES}m)."
-        (
-          elapsed_seconds=0
-          while true; do
-            sleep 15
-            elapsed_seconds=$((elapsed_seconds + 15))
-            printf 'Pantheon sync · %s.%s · %dm %02ds elapsed\n' \
-              "$SITE_SLUG" "$WAIT_ENVIRONMENT" \
-              "$((elapsed_seconds / 60))" "$((elapsed_seconds % 60))"
-          done
-        ) &
-        progress_pid=$!
-        set +e
-        terminus workflow:wait \
-          --start "$WORKFLOW_START" \
-          --max "$((TIMEOUT_MINUTES * 60))" \
-          -- "$SITE_SLUG.$WAIT_ENVIRONMENT" \
-          2>&1 | tee "$log_file"
-        wait_status=${PIPESTATUS[0]}
-        set -e
-        kill "$progress_pid" 2>/dev/null || true
-        wait "$progress_pid" 2>/dev/null || true
-
-        if ((wait_status != 0)); then
-          echo "::error::Pantheon code sync failed for $SITE_SLUG.$WAIT_ENVIRONMENT (Terminus exit $wait_status)."
-          exit "$wait_status"
-        fi
-        if ! grep -Fq 'Workflow succeeded' "$log_file"; then
-          echo "::error::Terminus did not confirm that Pantheon code sync completed successfully for $SITE_SLUG.$WAIT_ENVIRONMENT."
-          exit 1
-        fi
