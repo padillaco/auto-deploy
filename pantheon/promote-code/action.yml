@@ -102,12 +102,38 @@ runs:
       shell: bash
       env:
         SITE_SLUG: ${{ inputs.pantheon_site_slug }}
-      run: terminus env:deploy "$SITE_SLUG.test" --note="$(git log -1 --pretty=%B)" --yes --no-interaction
+      run: |
+        set -euo pipefail
+        terminus env:deploy "$SITE_SLUG.test" --note="$(git log -1 --pretty=%B)" --yes --no-interaction &
+        deploy_pid=$!
+        elapsed_seconds=0
+        while kill -0 "$deploy_pid" 2>/dev/null; do
+          sleep 15
+          if kill -0 "$deploy_pid" 2>/dev/null; then
+            elapsed_seconds=$((elapsed_seconds + 15))
+            printf 'Pantheon promotion · %s.test · %dm %02ds elapsed\n' \
+              "$SITE_SLUG" "$((elapsed_seconds / 60))" "$((elapsed_seconds % 60))"
+          fi
+        done
+        wait "$deploy_pid"
 
     - name: Promote Pantheon Test to Live
       if: steps.environments.outputs.source == 'test' && steps.environments.outputs.target == 'live'
       shell: bash
       env:
         SITE_SLUG: ${{ inputs.pantheon_site_slug }}
-      run: terminus env:deploy "$SITE_SLUG.live" --note="$(git log -1 --pretty=%B)" --yes --no-interaction
+      run: |
+        set -euo pipefail
+        terminus env:deploy "$SITE_SLUG.live" --note="$(git log -1 --pretty=%B)" --yes --no-interaction &
+        deploy_pid=$!
+        elapsed_seconds=0
+        while kill -0 "$deploy_pid" 2>/dev/null; do
+          sleep 15
+          if kill -0 "$deploy_pid" 2>/dev/null; then
+            elapsed_seconds=$((elapsed_seconds + 15))
+            printf 'Pantheon promotion · %s.live · %dm %02ds elapsed\n' \
+              "$SITE_SLUG" "$((elapsed_seconds / 60))" "$((elapsed_seconds % 60))"
+          fi
+        done
+        wait "$deploy_pid"
 
