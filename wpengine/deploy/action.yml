@@ -1,5 +1,5 @@
 name: 'Deploy to WP Engine'
-description: 'Deploys local GitHub repo to WP Engine.'
+description: 'Pushes the checked-out project code to a WP Engine environment Git repository. The action completes when Git accepts the push; WP Engine runtime deployment is not monitored.'
 author: 'padillaco'
 branding:
   icon: 'cloud-lightning'
@@ -18,22 +18,28 @@ inputs:
     required: false
     default: '.git, .github, .gitmodules, node_modules'
   source_development_branch:
-    description: 'The development branch name in the source repository'
+    description: 'Source branch routed to the WP Engine development environment'
     required: false
   source_staging_branch:
-    description: 'The staging branch name in the source repository'
+    description: 'Source branch routed to the WP Engine staging environment'
     required: false
   source_production_branch:
-    description: 'The production branch name in the source repository'
+    description: 'Source branch routed to the WP Engine production environment'
+    required: false
+  source_autopilot_branch:
+    description: 'Optional dedicated branch routed to the WP Engine Autopilot Development install'
     required: false
   wpengine_development_env:
-    description: 'The WP Engine development evironment name'
+    description: 'WP Engine Git environment slug for development'
     required: false
   wpengine_staging_env:
-    description: 'The WP Engine staging evironment name'
+    description: 'WP Engine Git environment slug for staging'
     required: false
   wpengine_production_env:
-    description: 'The WP Engine production evironment name'
+    description: 'WP Engine Git environment slug for production'
+    required: false
+  wpengine_autopilot_env:
+    description: 'WP Engine Git install slug for the dedicated Autopilot Development install'
     required: false
   ssh_private_key:
     description: 'SSH private key to use for remote repository authentication'
@@ -41,26 +47,40 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    - name: Set WP Engine Deploy Environment
+    - name: Validate and select WP Engine Git environment
       shell: bash
       id: wpengine-deploy-env
+      env:
+        REF_NAME: ${{ github.ref_name }}
+        BASE_REF: ${{ github.base_ref }}
+        DEVELOPMENT_BRANCH: ${{ inputs.source_development_branch }}
+        STAGING_BRANCH: ${{ inputs.source_staging_branch }}
+        PRODUCTION_BRANCH: ${{ inputs.source_production_branch }}
+        AUTOPILOT_BRANCH: ${{ inputs.source_autopilot_branch }}
+        DEVELOPMENT_ENV: ${{ inputs.wpengine_development_env }}
+        STAGING_ENV: ${{ inputs.wpengine_staging_env }}
+        PRODUCTION_ENV: ${{ inputs.wpengine_production_env }}
+        AUTOPILOT_ENV: ${{ inputs.wpengine_autopilot_env }}
       run: |
-        if [[ ($GITHUB_REF_NAME == "${{ inputs.source_development_branch }}" || $GITHUB_BASE_REF == "${{ inputs.source_development_branch }}") && "${{ inputs.wpengine_development_env }}" != "" ]]; then
-          echo "wpengine_deploy_env=${{ inputs.wpengine_development_env }}" >> $GITHUB_OUTPUT
-        
-        elif [[ ($GITHUB_REF_NAME == "${{ inputs.source_staging_branch }}" || $GITHUB_BASE_REF == "${{ inputs.source_staging_branch }}") && "${{ inputs.wpengine_staging_env }}" != "" ]]; then
-          echo "wpengine_deploy_env=${{ inputs.wpengine_staging_env }}" >> $GITHUB_OUTPUT
-        
-        elif [[ ($GITHUB_REF_NAME == "${{ inputs.source_production_branch }}" || $GITHUB_BASE_REF == "${{ inputs.source_production_branch }}") && "${{ inputs.wpengine_production_env }}" != "" ]]; then
-          echo "wpengine_deploy_env=${{ inputs.wpengine_production_env }}" >> $GITHUB_OUTPUT
-        
-        else
-          echo "No WP Engine environment was set for deployment."
+        set -euo pipefail
+        branch="$REF_NAME"
+        if [[ -n "$BASE_REF" ]]; then branch="$BASE_REF"; fi
+        case "$branch" in
+          "$DEVELOPMENT_BRANCH") environment="$DEVELOPMENT_ENV"; tier=development ;;
+          "$STAGING_BRANCH") environment="$STAGING_ENV"; tier=staging ;;
+          "$PRODUCTION_BRANCH") environment="$PRODUCTION_ENV"; tier=production ;;
+          "$AUTOPILOT_BRANCH") environment="$AUTOPILOT_ENV"; tier=Autopilot-Development ;;
+          *) echo "No WP Engine environment is configured for source branch: $branch" >&2; exit 1 ;;
+        esac
+        if [[ -z "$environment" || ! "$environment" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*$ ]]; then
+          echo "Invalid or missing WP Engine Git environment slug for $tier." >&2
           exit 1
         fi
+        echo "wpengine_deploy_env=$environment" >> "$GITHUB_OUTPUT"
+        echo "deployment_tier=$tier" >> "$GITHUB_OUTPUT"
 
     - name: Push to Remote Repository
-      uses: padillaco/auto-deploy/push-to-remote-repo@v1
+      uses: padillaco/auto-deploy/push-to-remote-repo@main
       with:
         base_directory: ${{ inputs.base_directory }}
         destination_directory: ${{ inputs.destination_directory }}

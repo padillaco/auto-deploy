@@ -1,55 +1,95 @@
-name: 'Pantheon Promote Code'
-description: 'Deploys code from one environment to another on Pantheon using Terminus.'
-author: 'padillaco'
+name: Promote Pantheon Code
+description: Promote a Pantheon Multidev to Dev or promote code between Dev, Test, and Live, then wait for code sync.
+author: padillaco
 branding:
-  icon: 'cloud-lightning'
-  color: 'blue'
+  icon: cloud-lightning
+  color: blue
 inputs:
   pantheon_site_slug:
-    description: 'The slug name of the Pantheon site to deploy to.'
+    description: Pantheon site slug used by Terminus.
     required: true
   pantheon_machine_token:
-    description: 'Pantheon machine token to use.'
+    description: Pantheon machine token for Terminus.
     required: true
+  source_environment:
+    description: Pantheon environment to promote from; inferred from pull-request branches for legacy callers.
+    required: false
+    default: ''
+  target_environment:
+    description: Pantheon environment to promote to; inferred from pull-request branches for legacy callers.
+    required: false
+    default: ''
+  sync_timeout_minutes:
+    description: Maximum time to wait for Pantheon to finish the resulting code sync.
+    required: false
+    default: '30'
 runs:
-  using: 'composite'
+  using: composite
   steps:
-    - name: Set Pantheon Environment Variables
+    - name: Resolve and validate Pantheon environments
+      id: environments
       shell: bash
-      id: pantheon-env
+      env:
+        SITE_SLUG: ${{ inputs.pantheon_site_slug }}
+        INPUT_SOURCE: ${{ inputs.source_environment }}
+        INPUT_TARGET: ${{ inputs.target_environment }}
+        HEAD_BRANCH: ${{ github.head_ref }}
+        BASE_BRANCH: ${{ github.base_ref }}
+        TIMEOUT_MINUTES: ${{ inputs.sync_timeout_minutes }}
       run: |
         set -euo pipefail
-        head_branch="${GITHUB_HEAD_REF:-}"
-        base_branch="${GITHUB_BASE_REF:-}"
-
-        if [[ "$base_branch" == develop && "$head_branch" == multidev/* ]]; then
-          multidev_name="${head_branch#multidev/}"
-        elif [[ "$base_branch" == develop && "$head_branch" == feature/multidev/* ]]; then
-          multidev_name="${head_branch#feature/multidev/}"
-        else
-          multidev_name=''
-        fi
-
-        if [[ -n "$multidev_name" ]]; then
-          if [[ "$multidev_name" == */* || ! "$multidev_name" =~ ^[a-z0-9][a-z0-9-]{0,10}$ ]]; then
-            echo "Invalid Pantheon Multidev branch name: $head_branch" >&2
-            exit 1
-          fi
-          echo "pantheon_env_from=$multidev_name" >> "$GITHUB_OUTPUT"
-          echo 'pantheon_env_to=dev' >> "$GITHUB_OUTPUT"
-          echo 'is_multidev=true' >> "$GITHUB_OUTPUT"
-        elif [[ "$head_branch" == develop && "$base_branch" == staging ]]; then
-          echo 'pantheon_env_from=dev' >> "$GITHUB_OUTPUT"
-          echo 'pantheon_env_to=test' >> "$GITHUB_OUTPUT"
-          echo 'is_multidev=false' >> "$GITHUB_OUTPUT"
-        elif [[ "$head_branch" == staging && "$base_branch" == main ]]; then
-          echo 'pantheon_env_from=test' >> "$GITHUB_OUTPUT"
-          echo 'pantheon_env_to=live' >> "$GITHUB_OUTPUT"
-          echo 'is_multidev=false' >> "$GITHUB_OUTPUT"
-        else
-          echo 'Invalid branch detection for Pantheon code promotion.' >&2
+        source="$INPUT_SOURCE"
+        target="$INPUT_TARGET"
+        multidev=false
+        if [[ ! "$SITE_SLUG" =~ ^[a-z0-9-]+$ ]]; then
+          echo 'Pantheon site slug may contain only lowercase letters, numbers, and hyphens.' >&2
           exit 1
         fi
+        if [[ ! "$TIMEOUT_MINUTES" =~ ^[1-9][0-9]*$ ]]; then
+          echo 'Code-sync timeout must be a positive number of minutes.' >&2
+          exit 1
+        fi
+        if [[ -z "$source" && -z "$target" ]]; then
+          case "$BASE_BRANCH:$HEAD_BRANCH" in
+            develop:multidev/*) source="${HEAD_BRANCH#multidev/}"; target=dev; multidev=true ;;
+            develop:feature/multidev/*) source="${HEAD_BRANCH#feature/multidev/}"; target=dev; multidev=true ;;
+            staging:develop) source=dev; target=test ;;
+            main:staging) source=test; target=live ;;
+            *) echo "Unsupported Pantheon promotion from $HEAD_BRANCH to $BASE_BRANCH." >&2; exit 1 ;;
+          esac
+        elif [[ "$target" == dev && "$source" != dev ]]; then
+          multidev=true
+        fi
+
+        if [[ "$target" != dev && "$target" != test && "$target" != live ]]; then
+          echo "Unsupported Pantheon target environment: $target" >&2
+          exit 1
+        fi
+        if [[ "$multidev" == true ]]; then
+          if [[ "$source" == */* || ! "$source" =~ ^[a-z0-9][a-z0-9-]{0,10}$ ]]; then
+            echo "Invalid Pantheon Multidev source environment: $source" >&2
+            exit 1
+          fi
+          if [[ "$source" =~ ^(master|live|test|dev|settings|team|support|debug|multidev|files|tags|billing)$ ]]; then
+            echo "Pantheon reserves the Multidev environment name: $source" >&2
+            exit 1
+          fi
+        elif [[ "$source" != dev && "$source" != test ]]; then
+          echo "Unsupported Pantheon source environment: $source" >&2
+          exit 1
+        fi
+        if [[ ( "$source" == dev && "$target" != test ) || ( "$source" == test && "$target" != live ) || ( "$target" == dev && "$multidev" != true ) ]]; then
+          echo "Unsupported Pantheon promotion: $source to $target." >&2
+          exit 1
+        fi
+
+        wait_environment="$target"
+        if [[ "$multidev" == true ]]; then wait_environment=dev; fi
+        echo "source=$source" >> "$GITHUB_OUTPUT"
+        echo "target=$target" >> "$GITHUB_OUTPUT"
+        echo "wait_environment=$wait_environment" >> "$GITHUB_OUTPUT"
+        echo "multidev=$multidev" >> "$GITHUB_OUTPUT"
+
     - name: Set up PHP
       uses: shivammathur/setup-php@v2
       with:
@@ -60,20 +100,72 @@ runs:
       with:
         pantheon-machine-token: ${{ inputs.pantheon_machine_token }}
         disable-cache: true
-    
-    - name: Pantheon Deploy Code from ${{ steps.pantheon-env.outputs.pantheon_env_from }} to ${{ steps.pantheon-env.outputs.pantheon_env_to }}
-      env:
-        PANTHEON_SITE_SLUG: ${{ inputs.pantheon_site_slug }}
-        PANTHEON_ENV_FROM: ${{ steps.pantheon-env.outputs.pantheon_env_from }}
-        PANTHEON_ENV_TO: ${{ steps.pantheon-env.outputs.pantheon_env_to }}
-        IS_MULTIDEV: ${{ steps.pantheon-env.outputs.is_multidev }}
+
+    - name: Record Pantheon workflow start time
+      id: workflow-start
       shell: bash
+      run: echo "epoch=$(date -u +%s)" >> "$GITHUB_OUTPUT"
+
+    - name: Merge Multidev code to Dev
+      if: steps.environments.outputs.multidev == 'true'
+      shell: bash
+      env:
+        SITE_SLUG: ${{ inputs.pantheon_site_slug }}
+        SOURCE_ENVIRONMENT: ${{ steps.environments.outputs.source }}
+      run: terminus multidev:merge-to-dev --yes -- "$SITE_SLUG.$SOURCE_ENVIRONMENT"
+
+    - name: Promote Pantheon Dev to Test
+      if: steps.environments.outputs.source == 'dev' && steps.environments.outputs.target == 'test'
+      shell: bash
+      env:
+        SITE_SLUG: ${{ inputs.pantheon_site_slug }}
+      run: terminus env:deploy "$SITE_SLUG.test" --note="$(git log -1 --pretty=%B)" --yes --no-interaction
+
+    - name: Promote Pantheon Test to Live
+      if: steps.environments.outputs.source == 'test' && steps.environments.outputs.target == 'live'
+      shell: bash
+      env:
+        SITE_SLUG: ${{ inputs.pantheon_site_slug }}
+      run: terminus env:deploy "$SITE_SLUG.live" --note="$(git log -1 --pretty=%B)" --yes --no-interaction
+
+    - name: Wait for Pantheon code sync
+      shell: bash
+      env:
+        SITE_SLUG: ${{ inputs.pantheon_site_slug }}
+        WAIT_ENVIRONMENT: ${{ steps.environments.outputs.wait_environment }}
+        WORKFLOW_START: ${{ steps.workflow-start.outputs.epoch }}
+        TIMEOUT_MINUTES: ${{ inputs.sync_timeout_minutes }}
       run: |
         set -euo pipefail
-        echo "Promoting code from $PANTHEON_ENV_FROM to $PANTHEON_ENV_TO."
+        log_file="$RUNNER_TEMP/pantheon-workflow-wait.log"
+        echo "Pantheon sync started: $SITE_SLUG.$WAIT_ENVIRONMENT (max ${TIMEOUT_MINUTES}m)."
+        (
+          elapsed_seconds=0
+          while true; do
+            sleep 15
+            elapsed_seconds=$((elapsed_seconds + 15))
+            printf 'Pantheon sync · %s.%s · %dm %02ds elapsed\n' \
+              "$SITE_SLUG" "$WAIT_ENVIRONMENT" \
+              "$((elapsed_seconds / 60))" "$((elapsed_seconds % 60))"
+          done
+        ) &
+        progress_pid=$!
+        set +e
+        terminus workflow:wait \
+          --start "$WORKFLOW_START" \
+          --max "$((TIMEOUT_MINUTES * 60))" \
+          -- "$SITE_SLUG.$WAIT_ENVIRONMENT" \
+          2>&1 | tee "$log_file"
+        wait_status=${PIPESTATUS[0]}
+        set -e
+        kill "$progress_pid" 2>/dev/null || true
+        wait "$progress_pid" 2>/dev/null || true
 
-        if [[ "$IS_MULTIDEV" == "true" && "$PANTHEON_ENV_TO" == "dev" ]]; then
-          terminus multidev:merge-to-dev "$PANTHEON_SITE_SLUG.$PANTHEON_ENV_FROM"
-        else
-          terminus env:deploy "$PANTHEON_SITE_SLUG.$PANTHEON_ENV_TO" --note="$(git log -1 --pretty=%B)" --yes --no-interaction
+        if ((wait_status != 0)); then
+          echo "::error::Pantheon code sync failed for $SITE_SLUG.$WAIT_ENVIRONMENT (Terminus exit $wait_status)."
+          exit "$wait_status"
+        fi
+        if ! grep -Fq 'Workflow succeeded' "$log_file"; then
+          echo "::error::Terminus did not confirm that Pantheon code sync completed successfully for $SITE_SLUG.$WAIT_ENVIRONMENT."
+          exit 1
         fi

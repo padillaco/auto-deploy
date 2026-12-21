@@ -1,0 +1,320 @@
+name: Pantheon Environment Promotion
+
+on:
+  workflow_call:
+    inputs:
+      pantheon_site_slug:
+        description: Pantheon site slug used by Terminus.
+        required: true
+        type: string
+      development_branch:
+        description: GitHub branch deployed to Pantheon Dev.
+        required: false
+        type: string
+        default: develop
+      staging_branch:
+        description: GitHub branch associated with Pantheon Test.
+        required: false
+        type: string
+        default: staging
+      production_branch:
+        description: GitHub branch associated with Pantheon Live.
+        required: false
+        type: string
+        default: main
+      deploy_workflow_file:
+        description: Project workflow file that deploys the development branch.
+        required: false
+        type: string
+        default: pantheon-deploy.yml
+      promotion_workflow_file:
+        description: Project workflow file that promotes Pantheon environments.
+        required: false
+        type: string
+        default: pantheon-promote-code.yml
+      source_start_timeout_minutes:
+        description: Maximum time to wait for the source workflow to start.
+        required: false
+        type: number
+        default: 5
+      source_completion_timeout_minutes:
+        description: Maximum time to wait for the source workflow to finish.
+        required: false
+        type: number
+        default: 75
+    secrets:
+      PANTHEON_MACHINE_TOKEN:
+        required: true
+    outputs:
+      source_sha:
+        description: Exact GitHub source commit included in this promotion.
+        value: ${{ jobs.promote.outputs.source_sha }}
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  promote:
+    name: Promote Pantheon environment
+    runs-on: ubuntu-24.04
+    outputs:
+      source_sha: ${{ steps.context.outputs.source_sha }}
+    steps:
+      - name: Check out the triggering commit
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Identify the promotion source and destination
+        id: context
+        uses: actions/github-script@v9
+        env:
+          DEVELOPMENT_BRANCH: ${{ inputs.development_branch }}
+          STAGING_BRANCH: ${{ inputs.staging_branch }}
+          PRODUCTION_BRANCH: ${{ inputs.production_branch }}
+          DEPLOY_WORKFLOW_FILE: ${{ inputs.deploy_workflow_file }}
+          PROMOTION_WORKFLOW_FILE: ${{ inputs.promotion_workflow_file }}
+        with:
+          script: |
+            const devBranch = process.env.DEVELOPMENT_BRANCH;
+            const stagingBranch = process.env.STAGING_BRANCH;
+            const productionBranch = process.env.PRODUCTION_BRANCH;
+
+            if (context.eventName === 'pull_request') {
+              const pr = context.payload.pull_request;
+              const headBranch = pr.head.ref;
+              if (!pr.merged || pr.base.ref !== devBranch) {
+                core.setFailed('Only merged Multidev pull requests into the development branch can promote to Pantheon Dev.');
+                return;
+              }
+              const match = headBranch.match(/^(?:multidev|feature\/multidev)\/([a-z0-9][a-z0-9-]{0,10})$/);
+              if (!match) {
+                core.setFailed(`Unsupported Multidev source branch: ${headBranch}`);
+                return;
+              }
+              const sourceSha = pr.merge_commit_sha || context.sha;
+              core.setOutput('source_sha', sourceSha);
+              core.setOutput('source_branch', pr.base.ref);
+              core.setOutput('source_environment', match[1]);
+              core.setOutput('target_environment', 'dev');
+              core.setOutput('source_workflow', process.env.DEPLOY_WORKFLOW_FILE);
+              core.setOutput('wait_for_source_workflow', 'true');
+              core.setOutput('should_promote', 'true');
+              core.info(`Waiting for the merged ${headBranch} commit ${sourceSha} to deploy to Dev before merging its Pantheon Multidev.`);
+              return;
+            }
+
+            const targetBranch = process.env.GITHUB_REF_NAME;
+            let sourceBranch;
+            let sourceEnvironment;
+            let targetEnvironment;
+            let sourceWorkflow;
+
+            if (targetBranch === devBranch && context.eventName === 'push') {
+              const before = context.payload.before;
+              if (!before || /^0+$/.test(before)) {
+                core.setOutput('should_promote', 'false');
+                core.info('No prior develop history is available to identify a direct Multidev merge; no Pantheon promotion is needed.');
+                return;
+              }
+              const { data: comparison } = await github.rest.repos.compareCommits({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                base: before,
+                head: context.sha,
+              });
+              let multidevBranch;
+              for (const commit of [...comparison.commits].reverse()) {
+                if ((commit.parents?.length ?? 0) < 2) continue;
+                const match = commit.commit.message.match(/(?:^|[\s'"/])((?:multidev|feature\/multidev)\/[a-z0-9][a-z0-9-]{0,10})(?:$|[\s'"/])/m);
+                if (!match) continue;
+                const { data: associatedPRs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  commit_sha: commit.sha,
+                });
+                const cameFromPR = associatedPRs.some((pr) =>
+                  pr.merged_at && pr.base.ref === devBranch && pr.head.ref === match[1]
+                );
+                if (cameFromPR) {
+                  core.info(`The develop merge for ${match[1]} came from a pull request; the pull-request event handles the Pantheon Multidev merge.`);
+                  continue;
+                }
+                if (multidevBranch && multidevBranch !== match[1]) {
+                  core.setFailed('A single develop push contains merges from multiple Multidev branches; refusing to guess which Pantheon environment to merge.');
+                  return;
+                }
+                multidevBranch = match[1];
+              }
+              if (!multidevBranch) {
+                core.setOutput('should_promote', 'false');
+                core.info('No direct Multidev merge commit was found on develop; no Pantheon promotion is needed.');
+                return;
+              }
+              const match = multidevBranch.match(/^(?:multidev|feature\/multidev)\/([a-z0-9][a-z0-9-]{0,10})$/);
+              if (!match) {
+                core.setFailed(`Could not derive a valid Pantheon Multidev name from ${multidevBranch}.`);
+                return;
+              }
+              sourceBranch = devBranch;
+              sourceEnvironment = match[1];
+              targetEnvironment = 'dev';
+              sourceWorkflow = process.env.DEPLOY_WORKFLOW_FILE;
+              core.setOutput('source_sha', context.sha);
+              core.setOutput('source_branch', sourceBranch);
+              core.setOutput('source_environment', sourceEnvironment);
+              core.setOutput('target_environment', targetEnvironment);
+              core.setOutput('source_workflow', sourceWorkflow);
+              core.setOutput('wait_for_source_workflow', 'true');
+              core.setOutput('should_promote', 'true');
+              core.info(`Waiting for develop deployment ${context.sha} before merging Pantheon Multidev ${sourceEnvironment} to Dev.`);
+              return;
+            } else if (targetBranch === stagingBranch) {
+              sourceBranch = devBranch;
+              sourceEnvironment = 'dev';
+              targetEnvironment = 'test';
+              sourceWorkflow = process.env.DEPLOY_WORKFLOW_FILE;
+            } else if (targetBranch === productionBranch) {
+              sourceBranch = stagingBranch;
+              sourceEnvironment = 'test';
+              targetEnvironment = 'live';
+              sourceWorkflow = process.env.PROMOTION_WORKFLOW_FILE;
+            } else {
+              core.setFailed(`Branch ${targetBranch} is not configured for Pantheon environment promotion.`);
+              return;
+            }
+
+            const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
+            const { data: associatedPRs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+              owner,
+              repo,
+              commit_sha: context.sha,
+            });
+            const mergedPR = associatedPRs.find((pr) =>
+              pr.merged_at && pr.base.ref === targetBranch && pr.head.ref === sourceBranch
+            );
+            let sourceSha = mergedPR?.head.sha;
+            if (!sourceSha) {
+              const { data: comparison } = await github.rest.repos.compareCommits({
+                owner,
+                repo,
+                base: sourceBranch,
+                head: context.sha,
+              });
+              sourceSha = comparison.merge_base_commit?.sha;
+            }
+            if (!sourceSha) {
+              core.setFailed(`Could not identify the ${sourceBranch} commit included in ${targetBranch}.`);
+              return;
+            }
+
+            core.setOutput('source_sha', sourceSha);
+            core.setOutput('source_branch', sourceBranch);
+            core.setOutput('source_environment', sourceEnvironment);
+            core.setOutput('target_environment', targetEnvironment);
+            core.setOutput('source_workflow', sourceWorkflow);
+            core.setOutput('wait_for_source_workflow', 'true');
+            core.setOutput('should_promote', 'true');
+            core.info(`Waiting for ${sourceBranch} commit ${sourceSha} before promoting Pantheon ${sourceEnvironment} to ${targetEnvironment}.`);
+
+      - name: Wait for the source deployment workflow
+        if: steps.context.outputs.wait_for_source_workflow == 'true'
+        uses: actions/github-script@v9
+        env:
+          SOURCE_BRANCH: ${{ steps.context.outputs.source_branch }}
+          SOURCE_SHA: ${{ steps.context.outputs.source_sha }}
+          SOURCE_WORKFLOW: ${{ steps.context.outputs.source_workflow }}
+          START_TIMEOUT_MINUTES: ${{ inputs.source_start_timeout_minutes }}
+          COMPLETION_TIMEOUT_MINUTES: ${{ inputs.source_completion_timeout_minutes }}
+        with:
+          script: |
+            const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
+            const sourceSha = process.env.SOURCE_SHA;
+            const startTimeout = Number(process.env.START_TIMEOUT_MINUTES);
+            const completionTimeout = Number(process.env.COMPLETION_TIMEOUT_MINUTES);
+            const startDeadline = Date.now() + startTimeout * 60_000;
+            const checkedAncestorRunIds = new Set();
+            let completionDeadline;
+            let lastStatus = '';
+
+            while (Date.now() < (completionDeadline ?? startDeadline)) {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                owner,
+                repo,
+                workflow_id: process.env.SOURCE_WORKFLOW,
+                branch: process.env.SOURCE_BRANCH,
+                per_page: 100,
+              });
+              let run = data.workflow_runs
+                .filter((candidate) => candidate.event === 'push' && candidate.head_sha === sourceSha)
+                .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+
+              // PHPCS may create and deploy a fix commit with GITHUB_TOKEN. That
+              // push does not start another workflow. Accept its source run only
+              // when every commit between the run SHA and deployed SHA is that
+              // known PHPCBF fix commit; never fall back across project changes.
+              if (!run) {
+                const candidates = data.workflow_runs
+                  .filter((candidate) => candidate.event === 'push' && !checkedAncestorRunIds.has(candidate.id))
+                  .slice(0, 10);
+                for (const candidate of candidates) {
+                  checkedAncestorRunIds.add(candidate.id);
+                  const { data: comparison } = await github.rest.repos.compareCommits({
+                    owner,
+                    repo,
+                    base: candidate.head_sha,
+                    head: sourceSha,
+                  });
+                  const onlyPhpCbfFixes = comparison.commits.length > 0 && comparison.commits.every((commit) =>
+                    commit.commit.message.split('\n')[0] === 'style: apply phpcbf fixes' &&
+                    commit.commit.author?.email === '41898282+github-actions[bot]@users.noreply.github.com'
+                  );
+                  if (comparison.merge_base_commit?.sha === candidate.head_sha && onlyPhpCbfFixes) {
+                    run = candidate;
+                    break;
+                  }
+                }
+              }
+
+              if (!run) {
+                if (lastStatus !== 'not-started') {
+                  core.info(`Waiting for ${process.env.SOURCE_WORKFLOW} to start on ${process.env.SOURCE_BRANCH} at ${sourceSha}.`);
+                  lastStatus = 'not-started';
+                }
+                await new Promise((resolve) => setTimeout(resolve, 15_000));
+                continue;
+              }
+
+              completionDeadline ??= Date.now() + completionTimeout * 60_000;
+              if (run.status === 'completed') {
+                if (run.conclusion !== 'success') {
+                  core.setFailed(`Source workflow run #${run.run_number} concluded ${run.conclusion}: ${run.html_url}`);
+                  return;
+                }
+                core.info(`Source workflow run #${run.run_number} completed successfully for ${sourceSha}: ${run.html_url}`);
+                return;
+              }
+
+              const status = `${run.id}:${run.status}`;
+              if (status !== lastStatus) {
+                core.info(`Waiting for source workflow run #${run.run_number} (${run.status}): ${run.html_url}`);
+                lastStatus = status;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 15_000));
+            }
+
+            core.setFailed(completionDeadline
+              ? `Timed out after ${completionTimeout} minutes waiting for source workflow ${process.env.SOURCE_WORKFLOW} at ${sourceSha}.`
+              : `Source workflow ${process.env.SOURCE_WORKFLOW} did not start within ${startTimeout} minutes for ${sourceSha}.`);
+
+      - name: Promote Pantheon environment
+        if: steps.context.outputs.should_promote == 'true'
+        uses: padillaco/auto-deploy/pantheon/promote-code@main
+        with:
+          pantheon_site_slug: ${{ inputs.pantheon_site_slug }}
+          pantheon_machine_token: ${{ secrets.PANTHEON_MACHINE_TOKEN }}
+          source_environment: ${{ steps.context.outputs.source_environment }}
+          target_environment: ${{ steps.context.outputs.target_environment }}

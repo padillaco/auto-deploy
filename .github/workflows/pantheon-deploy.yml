@@ -1,0 +1,126 @@
+name: Pantheon Deploy
+
+on:
+  workflow_call:
+    inputs:
+      pantheon_site_id:
+        description: Pantheon site UUID used for the Git connection.
+        required: true
+        type: string
+      pantheon_site_slug:
+        description: Pantheon site slug used by Terminus.
+        required: true
+        type: string
+      source_sha:
+        description: Commit to deploy after project checks; defaults to the triggering commit.
+        required: false
+        type: string
+        default: ''
+      wordpress_theme_build_directories:
+        description: Comma-separated theme directory names under wp-content/themes to build before deployment.
+        required: false
+        type: string
+        default: ''
+      node_version:
+        description: Node.js version used for an optional theme build.
+        required: false
+        type: string
+        default: '24'
+      pantheon_environment:
+        description: Optional Pantheon environment; inferred from the branch when omitted.
+        required: false
+        type: string
+        default: ''
+    secrets:
+      PANTHEON_MACHINE_TOKEN:
+        required: true
+      PANTHEON_SSH_PRIVATE_KEY:
+        required: true
+      GH_PKG_REGISTRY_AUTH_TOKEN:
+        required: false
+    outputs:
+      deployed_source_sha:
+        description: GitHub commit that was deployed to Pantheon.
+        value: ${{ jobs.deploy.outputs.deployed_source_sha }}
+
+jobs:
+  deploy:
+    name: Build and Deploy to Pantheon
+    runs-on: ubuntu-24.04
+    outputs:
+      deployed_source_sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Check out the project commit
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Record the deployed source commit
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_sha="$(git rev-parse HEAD)"
+          git config user.name 'GitHub Actions'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit --allow-empty \
+            -m 'Deploy source to Pantheon' \
+            -m "Source-Commit: $source_sha" \
+            -m "Source-Ref: $GITHUB_REF"
+          echo "sha=$source_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Validate configured theme build directories
+        if: inputs.wordpress_theme_build_directories != ''
+        shell: bash
+        env:
+          THEME_DIRECTORIES: ${{ inputs.wordpress_theme_build_directories }}
+          THEME_ROOT: wp-content/themes
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a directories <<< "$THEME_DIRECTORIES"
+          for directory_name in "${directories[@]}"; do
+            directory_name="${directory_name#"${directory_name%%[![:space:]]*}"}"
+            directory_name="${directory_name%"${directory_name##*[![:space:]]}"}"
+            if [[ -z "$directory_name" || "$directory_name" == */* || "$directory_name" == '.' || "$directory_name" == '..' || ! -f "$THEME_ROOT/$directory_name/package-lock.json" ]]; then
+              echo "Invalid theme directory name or missing package-lock.json under $THEME_ROOT: $directory_name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Set up Node.js
+        if: inputs.wordpress_theme_build_directories != ''
+        uses: actions/setup-node@v6.4.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Build theme assets in configured directories
+        if: inputs.wordpress_theme_build_directories != ''
+        env:
+          THEME_DIRECTORIES: ${{ inputs.wordpress_theme_build_directories }}
+          THEME_ROOT: wp-content/themes
+          GH_PKG_REGISTRY_AUTH_TOKEN: ${{ secrets.GH_PKG_REGISTRY_AUTH_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a directories <<< "$THEME_DIRECTORIES"
+          for directory_name in "${directories[@]}"; do
+            directory_name="${directory_name#"${directory_name%%[![:space:]]*}"}"
+            directory_name="${directory_name%"${directory_name##*[![:space:]]}"}"
+            echo "Building theme assets in $THEME_ROOT/$directory_name"
+            (
+              cd "$THEME_ROOT/$directory_name"
+              npm ci
+              npm run build
+              rm -rf node_modules/
+            )
+          done
+
+      - name: Deploy code to Pantheon and wait for code sync
+        uses: padillaco/auto-deploy/pantheon/deploy@main
+        with:
+          pantheon_site_id: ${{ inputs.pantheon_site_id }}
+          pantheon_site_slug: ${{ inputs.pantheon_site_slug }}
+          pantheon_machine_token: ${{ secrets.PANTHEON_MACHINE_TOKEN }}
+          ssh_private_key: ${{ secrets.PANTHEON_SSH_PRIVATE_KEY }}
+          pantheon_environment: ${{ inputs.pantheon_environment }}

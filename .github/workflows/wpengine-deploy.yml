@@ -1,0 +1,153 @@
+name: WP Engine Deploy
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Commit to deploy after project checks; defaults to the triggering commit.
+        required: false
+        type: string
+        default: ''
+      source_development_branch:
+        description: Git branch routed to the WP Engine development install.
+        required: false
+        type: string
+        default: develop
+      source_staging_branch:
+        description: Git branch routed to the WP Engine staging install.
+        required: false
+        type: string
+        default: staging
+      source_production_branch:
+        description: Git branch routed to the WP Engine production install.
+        required: false
+        type: string
+        default: main
+      source_autopilot_branch:
+        description: Optional branch routed to a separate WP Engine Autopilot Development install.
+        required: false
+        type: string
+        default: ''
+      wpengine_development_env:
+        description: WP Engine Git environment slug for development.
+        required: true
+        type: string
+      wpengine_staging_env:
+        description: WP Engine Git environment slug for staging.
+        required: true
+        type: string
+      wpengine_production_env:
+        description: WP Engine Git environment slug for production.
+        required: true
+        type: string
+      wpengine_autopilot_env:
+        description: Optional slug for the separate Autopilot Development install.
+        required: false
+        type: string
+        default: ''
+      wordpress_theme_build_directories:
+        description: Comma-separated theme directory names under wp-content/themes to build before deployment.
+        required: false
+        type: string
+        default: ''
+      node_version:
+        description: Node.js version used for an optional theme build.
+        required: false
+        type: string
+        default: '24'
+      base_directory:
+        description: Local directory to push.
+        required: false
+        type: string
+        default: .
+      destination_directory:
+        description: Directory in the WP Engine Git repository to populate.
+        required: false
+        type: string
+        default: .
+      exclude_list:
+        description: Comma-separated paths omitted from the push.
+        required: false
+        type: string
+        default: .git, .github, .gitmodules, node_modules, .ddev
+    secrets:
+      WPENGINE_SSH_PRIVATE_KEY:
+        required: true
+      GH_PKG_REGISTRY_AUTH_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build and push to WP Engine
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the project commit
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Validate configured theme build directories
+        if: inputs.wordpress_theme_build_directories != ''
+        shell: bash
+        env:
+          THEME_DIRECTORIES: ${{ inputs.wordpress_theme_build_directories }}
+          THEME_ROOT: wp-content/themes
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a directories <<< "$THEME_DIRECTORIES"
+          for directory_name in "${directories[@]}"; do
+            directory_name="${directory_name#"${directory_name%%[![:space:]]*}"}"
+            directory_name="${directory_name%"${directory_name##*[![:space:]]}"}"
+            if [[ -z "$directory_name" || "$directory_name" == */* || "$directory_name" == '.' || "$directory_name" == '..' || ! -f "$THEME_ROOT/$directory_name/package-lock.json" ]]; then
+              echo "Invalid theme directory name or missing package-lock.json under $THEME_ROOT: $directory_name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Set up Node.js
+        if: inputs.wordpress_theme_build_directories != ''
+        uses: actions/setup-node@v6.4.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Build theme assets in configured directories
+        if: inputs.wordpress_theme_build_directories != ''
+        env:
+          THEME_DIRECTORIES: ${{ inputs.wordpress_theme_build_directories }}
+          THEME_ROOT: wp-content/themes
+          GH_PKG_REGISTRY_AUTH_TOKEN: ${{ secrets.GH_PKG_REGISTRY_AUTH_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a directories <<< "$THEME_DIRECTORIES"
+          for directory_name in "${directories[@]}"; do
+            directory_name="${directory_name#"${directory_name%%[![:space:]]*}"}"
+            directory_name="${directory_name%"${directory_name##*[![:space:]]}"}"
+            echo "Building theme assets in $THEME_ROOT/$directory_name"
+            (
+              cd "$THEME_ROOT/$directory_name"
+              npm ci
+              npm run build
+              rm -rf node_modules/
+            )
+          done
+
+      - name: Push code to WP Engine
+        uses: padillaco/auto-deploy/wpengine/deploy@main
+        with:
+          base_directory: ${{ inputs.base_directory }}
+          destination_directory: ${{ inputs.destination_directory }}
+          exclude_list: ${{ inputs.exclude_list }}
+          source_development_branch: ${{ inputs.source_development_branch }}
+          source_staging_branch: ${{ inputs.source_staging_branch }}
+          source_production_branch: ${{ inputs.source_production_branch }}
+          source_autopilot_branch: ${{ inputs.source_autopilot_branch }}
+          wpengine_development_env: ${{ inputs.wpengine_development_env }}
+          wpengine_staging_env: ${{ inputs.wpengine_staging_env }}
+          wpengine_production_env: ${{ inputs.wpengine_production_env }}
+          wpengine_autopilot_env: ${{ inputs.wpengine_autopilot_env }}
+          ssh_private_key: ${{ secrets.WPENGINE_SSH_PRIVATE_KEY }}

@@ -1,77 +1,71 @@
-# WP Engine Auto-Deployment Setup
+# WP Engine Git-push Deployment Setup
 
-This guide contains instructions to configure a workflow file that deploys code from a GitHub repository to a WP Engine environment.
+Use the shared workflow template at [`wpengine/workflow-templates/.github/workflows/wpengine-deploy.yml`](./wpengine/workflow-templates/.github/workflows/wpengine-deploy.yml) to call the reusable [`wpengine-deploy.yml`](./.github/workflows/wpengine-deploy.yml) workflow. The project workflow stays small; shared build and GitPush logic lives in `auto-deploy`.
 
-## 1. Copy the Workflow File Template
+WP Engine GitPush accepts code pushes but does not promote code between environments. The shared action selects a destination from the source branch and completes when the Git push succeeds; it does not wait for a separate runtime deployment or provide a platform promotion step. Each environment gets its own push when its mapped source branch is updated.
 
-Copy this [.github](/wpengine/workflow-templates/.github) folder to the WordPress root of the repository that is being setup for auto-deployments.
+## 1. Add repository variables
 
-## 2. Actions
+In the project repository, open **Settings → Secrets and variables → Actions → Variables** and add:
 
-The [.github/workflows/github-autodeploy.yml](/wpengine/workflow-templates/.github/workflows/github-autodeploy.yml) workflow file includes 3 actions:
+| Variable | Required when | Value |
+| --- | --- | --- |
+| `WPENGINE_DEVELOPMENT_ENV` | Deploying to development | WP Engine Git endpoint slug for the development install. |
+| `WPENGINE_STAGING_ENV` | Deploying to staging | WP Engine Git endpoint slug for the staging install. |
+| `WPENGINE_PRODUCTION_ENV` | Deploying to production | WP Engine Git endpoint slug for the production install. |
+| `WORDPRESS_THEME_BUILD_DIRECTORIES` | Building theme assets | Comma-separated theme directory names under `wp-content/themes`; include only themes that need a build. |
 
-1. Setup Node: Downloads and caches Node.js and adds it to the PATH
-2. Install JS Dependencies and Build Theme Assets
-3. Deploy to WP Engine
+Set the environment slugs as repository variables, not secrets. The branch names are configured in the project workflow. A Git endpoint slug such as `ussec20dev` is different from a hostname such as `ussecdev.wpenginepowered.com`; use the slug shown in WP Engine's GitPush instructions. For the optional Autopilot install variable, use the [Autopilot setup guide](https://github.com/padillaco/wordpress-autopilot-updater/blob/main/WPENGINE_AUTOPILOT_SETUP.md).
 
-_Note: Actions 1 and 2 are optional, and can be removed if the WordPress theme does not require assets to be built before a deployment._
+## 2. Add repository secrets
 
-These actions are triggered when pushing to a specific branch or when a pull request is closed and merged into a branch. Feel free to adjust the branch names for the **on push** or **on pull request** trigger located at the top of the workflow file.
+In **Settings → Secrets and variables → Actions → Secrets**, add:
 
-## 3. Variables and Configuration
+| Secret | Required when | Purpose |
+| --- | --- | --- |
+| `WPENGINE_SSH_PRIVATE_KEY` | Deploying code | Private half of the SSH key authorized for GitPush on the target WP Engine environment(s). |
+| `GH_PKG_REGISTRY_AUTH_TOKEN` | Theme build downloads private GitHub packages | Authentication for npm package downloads. |
 
-1. The workflow file template contains the following placeholders that need to be replaced with their actual value:
-    - GitHub Repository Branches:
-        - [development-branch]
-        - [staging-branch]
-        - [production-branch]
-    - WP Engine Environments:
-        - [development-environment]
-        - [staging-environment]
-        - [production-environment]
-    - WordPress Theme Folder
-        - [theme-folder]
+If a single public key is installed for all environments, one private-key secret can serve each. If WP Engine has different keys per environment, use separate secrets and adjust the workflow so the matching one is passed to each deployment.
 
-2. If deployments shouldn't occur for the development, staging, or production environment, you can remove references to the environment and related branch from the workflow file.
+## 3. Add and configure the deployment workflow
 
-3. Configuring the **Deploy to WP Engine** Action
-    - Set the path to the code that will be deployed using the `base_directory` variable. The default value is `.`, or the root of the repository.
-    - Set the path to the destination directory on the WP Engine environment where the code will be deployed to using the `destination_directory` variable. The default value is `.`, or the WordPress install root of the WP Engine environment.
-    - If needed, modify the list of excluded files that should be deployed using the `exclude_list` variable. The default value is: `.git, .github, .gitmodules, node_modules, .ddev`
-    - You can delete the related variables for each environment that does not support deployments.
+Copy the template into the project as `.github/workflows/wpengine-deploy.yml`. Set its push filter and matching `source_*_branch` inputs to the project's development, staging, and production branch names. A merged pull request to one of those branches already creates a push event, so do not add a second pull-request-closed trigger that could deploy the same commit twice.
 
-## 4. Generate an SSH Key Pair
+The template builds theme assets for every name in `WORDPRESS_THEME_BUILD_DIRECTORIES`, always under `wp-content/themes`. Use a comma-separated list such as `site,blocks`; each listed directory must contain a committed `package-lock.json`. Leave the variable empty when no theme build is needed. Add project-specific linting, PHPCS, or other required checks before the deployment step.
 
-WP Engine requires that an SSH public key be added to an environment to enable GitPush. See [WP Engine: Git Version Control System](https://wpengine.com/support/git/) for more details.
+The reusable workflow accepts these deployment inputs:
 
-1. Open the terminal and run:
-    ```bash
-    ssh-keygen -t ed25519 -C "[repository-slug]-github-autodeploy" -f ~/.ssh/github-autodeploy
-    ```
-    _Note: Replace `[repository-slug]` with the repository slug name._
+| Input | Meaning |
+| --- | --- |
+| `source_development_branch`, `source_staging_branch`, `source_production_branch` | Project branches mapped to deployment tiers. |
+| `wpengine_development_env`, `wpengine_staging_env`, `wpengine_production_env` | WP Engine Git endpoint slugs for the corresponding environments. |
+| `wordpress_theme_build_directories` | Comma-separated theme directory names from `WORDPRESS_THEME_BUILD_DIRECTORIES`; only these directories under `wp-content/themes` are built. |
+| `node_version` | Node.js version used for the optional theme builds. |
+| `base_directory` | Local directory to push; defaults to the repository root (`.`). |
+| `destination_directory` | Directory in the WP Engine Git repository to populate; defaults to its root (`.`). |
+| `exclude_list` | Comma-separated paths omitted from the push. The default excludes GitHub metadata, Git submodules, `node_modules`, and `.ddev`. |
 
-    _Note: You can replace the `~/.ssh/github-autodeploy` path with any path since this key pair is temporary and will be deleted after use._
-    
-    _Note: Do not set a passphrase when generating the public/private key pair._
+The action validates that the triggering branch maps to a configured environment, then pushes the selected tree to that environment's WP Engine Git endpoint on its `master` branch. Deploy branches should map one-to-one to WP Engine environments. It does not infer or perform promotions from one environment to another.
 
-2. Copy the private key by running:
-    ```bash
-    cat ~/.ssh/github-autodeploy | pbcopy
-    ```
+## 4. Add the SSH key to WP Engine
 
-    Go to the **Settings → Secrets and variables → Actions** page of the repository and add a new repository secret named `WPENGINE_SSH_PRIVATE_KEY` then enter the contents of the private key as the value.
+WP Engine requires the public key to be authorized for GitPush. Follow the current [WP Engine Git version control instructions](https://wpengine.com/support/git/) for the target environment.
 
-3. Copy the public key by running:
-    ```bash
-    cat ~/.ssh/github-autodeploy.pub | pbcopy
-    ```
+1. Generate a dedicated key pair without a passphrase:
 
-    From the WP Engine dashboard, go to the GitPush section of the related environment to add the public key. Enter `[repository-slug]-github`as the name of the key, then enter the contents of the public key.
+   ```bash
+   ssh-keygen -t ed25519 -C "<repository>-github-autodeploy" -f ~/.ssh/wpengine-autodeploy
+   ```
 
-4. Remove the public and private key:
-    ```bash
-    rm ~/.ssh/github-autodeploy ~/.ssh/github-autodeploy.pub
-    ```
+2. Add the **public** key (`~/.ssh/wpengine-autodeploy.pub`) in the WP Engine GitPush settings for every environment the workflow must update.
+3. Save the **private** key (`~/.ssh/wpengine-autodeploy`) as the repository secret `WPENGINE_SSH_PRIVATE_KEY`. Never commit it or print it in a workflow log.
+4. Remove the temporary local key files when finished.
 
----
-### Each push and merged pull request into the development, staging, or production branch should now trigger a deployment.
+## 5. Optional: use WordPress Autopilot
+
+WordPress Autopilot can test plugin updates on a separate WP Engine Development install and promote eligible changes through project branches. See the [WP Engine Autopilot setup guide](https://github.com/padillaco/wordpress-autopilot-updater/blob/main/WPENGINE_AUTOPILOT_SETUP.md) for its variables, secrets, and workflow configuration.
+
+## Reusable workflow versions
+
+Examples use `@main` for the shared workflow so projects can try the current implementation. For production, pin to a validated release tag or immutable commit SHA. If `auto-deploy` is private, allow the project repository to access its reusable workflows in the organization's GitHub Actions settings.

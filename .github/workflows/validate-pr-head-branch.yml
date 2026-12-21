@@ -1,0 +1,45 @@
+name: Validate Pull Request Head Branch
+
+on:
+  workflow_call:
+    inputs:
+      development_branch:
+        required: false
+        type: string
+        default: develop
+      staging_branch:
+        required: false
+        type: string
+        default: staging
+      production_branch:
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate PR source branch
+        shell: bash
+        env:
+          DEVELOPMENT_BRANCH: ${{ inputs.development_branch }}
+          STAGING_BRANCH: ${{ inputs.staging_branch }}
+          PRODUCTION_BRANCH: ${{ inputs.production_branch }}
+          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$BASE_BRANCH" == "$PRODUCTION_BRANCH" && "$HEAD_BRANCH" != "$STAGING_BRANCH" && "${HEAD_BRANCH%%/*}" != "hotfix" ]]; then
+            echo "Only '$STAGING_BRANCH' or a hotfix branch can be merged into '$PRODUCTION_BRANCH'." >&2
+            exit 1
+          elif [[ "$BASE_BRANCH" == "$STAGING_BRANCH" && "$HEAD_BRANCH" != "$DEVELOPMENT_BRANCH" ]]; then
+            echo "Only '$DEVELOPMENT_BRANCH' can be merged into '$STAGING_BRANCH'." >&2
+            exit 1
+          elif [[ "$BASE_BRANCH" == "$DEVELOPMENT_BRANCH" && ! "${HEAD_BRANCH%%/*}" =~ ^(feature|bugfix|support)$ ]]; then
+            echo "Branches merged into '$DEVELOPMENT_BRANCH' must start with feature/, bugfix/, or support/." >&2
+            exit 1
+          fi

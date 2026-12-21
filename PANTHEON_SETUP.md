@@ -1,87 +1,62 @@
-# Pantheon Auto-Deployment Setup
+# Pantheon Workflow Setup
 
-This guide contains instructions to configure workflow files that:
-1. Deploy code from a GitHub repository to a Pantheon development/multidev environment.
-2. Create/Delete a multidev environment.
-3. Promote code from dev to test, or test to live.
+Use the reusable workflows in this repository to configure Pantheon deployment without copying their implementation into every project. Start with the example callers in [`pantheon/workflow-templates/.github/workflows`](./pantheon/workflow-templates/.github/workflows).
 
-## 1. Copy the Workflow Template Files
+The three project workflow files should contain only the project’s event triggers, branch filters, concurrency policy, and values passed to the shared workflows. Shared Terminus setup, environment-name validation, code sync waits, progress output, and environment promotion live in `auto-deploy`.
 
-Copy this [.github](/pantheon/workflow-templates/.github) folder to the WordPress root of the repository that is being setup for auto-deployments.
+## 1. Add repository variables
 
-## 2. Actions
+In the project repository, open **Settings → Secrets and variables → Actions → Variables** and add:
 
-The [.github/actions/build-and-deploy/action.yml](/pantheon/workflow-templates/.github/actions/build-and-deploy/action.yml) action file includes 4 steps:
+| Variable | Required when | Value |
+| --- | --- | --- |
+| `PANTHEON_SITE_ID` | Deploying repository code | Pantheon site UUID, used for the Git connection. |
+| `PANTHEON_SITE_SLUG` | Deploying, managing Multidev, or promoting | Pantheon site slug used by Terminus. |
+| `WORDPRESS_THEME_BUILD_DIRECTORIES` | Building theme assets | Comma-separated theme directory names under `wp-content/themes`; list only themes that need a build. |
 
-1. Checkout Repository
-2. Setup Node: Downloads and caches Node.js and adds it to the PATH
-3. Install JS Dependencies and Build Theme Assets
-4. Deploy to Pantheon
+## 2. Add repository secrets
 
-_Note: Steps 2 and 3 are optional, and can be removed if the WordPress theme does not require assets to be built before a deployment._
+In **Settings → Secrets and variables → Actions → Secrets**, add:
 
-These actions are triggered when pushing to a specific branch or when a pull request is closed and merged into a branch. Feel free to adjust the branch names for the **on push** or **on pull request** trigger located at the top of the workflow file.
+| Secret | Required when | Purpose |
+| --- | --- | --- |
+| `PANTHEON_MACHINE_TOKEN` | All Pantheon workflows | Terminus authentication. |
+| `PANTHEON_SSH_PRIVATE_KEY` | Deploying GitHub code | SSH authentication to the Pantheon Git endpoint. |
+| `GH_PKG_REGISTRY_AUTH_TOKEN` | A theme build installs private GitHub packages | Authentication for npm package downloads. |
 
-## 3. Replace Placeholders
+Never store site IDs, slugs, branch names, or directory paths as secrets; they are configuration and belong in repository variables.
 
-Replace the following placeholders within the specified workflow/action files:
+## 3. Configure the deployment workflow
 
-1. `[pantheon-site-slug]` → The Pantheon site slug. Example: _the-site-slug_
-    - workflows/pantheon-multidev.yml
-    - workflows/pantheon-promote-code.yml
+The deploy workflow in the template calls the shared `pantheon-deploy.yml` workflow. It sends code from `develop` to Pantheon Dev and code from `multidev/*` or `feature/multidev/*` to the matching Multidev. The shared workflow waits for Pantheon code sync and prints a periodic elapsed-time heartbeat.
 
-2. `[pantheon-site-id]` → The Pantheon site ID. Format: _XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXX_
-    - actions/build-and-deploy/action.yml
+Set `WORDPRESS_THEME_BUILD_DIRECTORIES` to a comma-separated list of theme directory names that need built assets, for example `site,blocks`. The shared workflow looks under `wp-content/themes` and runs `npm ci` and `npm run build` separately in each listed directory before deploying. Leave the variable empty when no theme build is needed.
 
-3. `[theme-name]` → The WordPress theme folder that includes source files for front-end assets.
-    - actions/build-and-deploy/action.yml
+If the project has a required check such as PHPCS, run it in the project workflow first and pass its checked commit as `source_sha`. Project-specific checks and build commands remain in the project; Pantheon deployment mechanics remain shared.
 
-## 4. Configure the 'Build and Deploy to Pantheon' Action
+## 4. Configure Multidev events
 
-The **Build and Deploy to Pantheon** action is located at [.github/actions/build-and-deploy/action.yml](/pantheon/workflow-templates/.github/actions/build-and-deploy/action.yml). The following variables in the **Deploy to Pantheon** step can be configured:
-    
-- The `base_directory` variable is the path to the code within the repository that will be deployed. The default value is `.`, or the root of the repository.
-- The `destination_directory` variable is the path to the destination directory on the Pantheon environment where the code will be deployed. The default value is `.`, or the WordPress install root of the Pantheon environment.
-- The `exclude_list` variable is the list of files/folders that will be excluded from deployment. The default value is: `.git, .github, .gitmodules, node_modules, .ddev`
+The Multidev caller listens for branch creation/deletion and can expose a `workflow_dispatch` input for manual creation. It passes the action and branch to the shared workflow. `auto-deploy` validates the branch-to-environment name, creates or deletes the Pantheon environment, and on create deploys the branch code and waits for sync.
 
-## 5. Generate an SSH Key Pair
+Supported branch forms are `multidev/<name>` and `feature/multidev/<name>`. The Pantheon environment segment must be lowercase letters/numbers/hyphens, start with a letter or number, and be at most 11 characters.
 
-Pantheon requires that an SSH public key be added to a user account to authenticate when accessing the codebase via SSH. See [Generate and Add SSH Keys](https://docs.pantheon.io/ssh-keys) for more details.
+## 5. Configure environment promotions
 
-1. Open the terminal and run:
-    ```bash
-    ssh-keygen -t rsa -m PEM -C "[repository-slug]-github-autodeploy" -f ~/.ssh/github-autodeploy
-    ```
-    _Note: Replace `[repository-slug]` with the repository slug name._
+The promote-code caller listens for pushes to `develop`, `staging`, and `main`, and for a merged Multidev pull request into `develop`:
 
-    _Note: You can replace the `~/.ssh/github-autodeploy` path with any path since this key pair is temporary and will be deleted after use._
-    
-    _Note: Do not set a passphrase when generating the public/private key pair._
+- Merging a Multidev PR into `develop` waits for that exact `develop` deployment to finish, then runs `terminus multidev:merge-to-dev` and waits for the Dev code sync.
+- A direct Git merge commit into `develop` is detected when its merge message identifies the `multidev/*` or `feature/multidev/*` source branch; the shared workflow waits for the `develop` deployment before merging that Pantheon Multidev to Dev. Ordinary `develop` pushes are no-ops in this workflow. PR merge commits are handled only by the PR event to avoid duplicate merges.
+- A `staging` push waits for the exact `develop` deployment workflow run to finish, then promotes Pantheon Dev to Test and waits for that sync.
+- A `main` push waits for the exact `staging` workflow run to finish, then promotes Pantheon Test to Live and waits for that sync.
 
-2. Copy the private key by running:
-    ```bash
-    cat ~/.ssh/github-autodeploy | pbcopy
-    ```
+Use a pull request when possible. Fast-forward commits do not preserve the source branch identity, so the workflow cannot reliably infer which Multidev should be merged unless the commit history identifies it.
 
-    Go to the **Settings → Secrets and variables → Actions** page of the repository and add a new repository secret named `PANTHEON_SSH_PRIVATE_KEY` then enter the contents of the private key as the value.
+Merging a PR into `staging` or `main` creates the same push event, so only one promotion path is needed for those branches. The shared promotion workflow receives the project workflow filenames as inputs when a project uses non-default names.
 
-3. Copy the public key by running:
-    ```bash
-    cat ~/.ssh/github-autodeploy.pub | pbcopy
-    ```
+## 6. Optional: use WordPress Autopilot
 
-    From the Pantheon dashboard, in the development@padillaco.com account, go to the **Personal Settings → SSH Keys** section and add the public key.
+WordPress Autopilot can test plugin updates on a separate Pantheon Multidev and promote eligible changes through project branches. Its variables, secrets, checks, and setup are documented in the [Pantheon Autopilot setup guide](https://github.com/padillaco/wordpress-autopilot-updater/blob/main/PANTHEON_AUTOPILOT_SETUP.md).
 
-4. Remove the local public and private key:
-    ```bash
-    rm ~/.ssh/github-autodeploy ~/.ssh/github-autodeploy.pub
-    ```
+## Reusable workflow access and version pinning
 
-## 6. Generate a Terminus Machine Token
-
-1. From the Pantheon dashboard, in the development@padillaco.com account, go to the **Personal Settings → Machine Tokens** section and add a new Machine Token named **[repository-name] GitHub Auto-Deploy**.
-
-2. Copy the Machine Token, then go to the **Settings → Secrets and variables → Actions** page of the repository and add a new repository secret named `PANTHEON_MACHINE_TOKEN` then enter the contents of the token.
-
----
-### Each push and merged pull request into the development, staging, or production branch should now trigger a Pantheon deployment or promote code action.
+The examples use `@main` so a project can try the current implementation while configuring it. For production, pin calls to a validated release tag or immutable commit SHA. If `auto-deploy` is private, allow the consuming repository to use its reusable workflows in the organization’s Actions settings.
