@@ -88,100 +88,13 @@ jobs:
             const stagingBranch = process.env.STAGING_BRANCH;
             const productionBranch = process.env.PRODUCTION_BRANCH;
 
-            if (context.eventName === 'pull_request') {
-              const pr = context.payload.pull_request;
-              const headBranch = pr.head.ref;
-              if (!pr.merged || pr.base.ref !== devBranch) {
-                core.setFailed('Only merged Multidev pull requests into the development branch can promote to Pantheon Dev.');
-                return;
-              }
-              const match = headBranch.match(/^(?:multidev|feature\/multidev)\/([a-z0-9][a-z0-9-]{0,10})$/);
-              if (!match) {
-                core.setFailed(`Unsupported Multidev source branch: ${headBranch}`);
-                return;
-              }
-              const sourceSha = pr.merge_commit_sha || context.sha;
-              core.setOutput('source_sha', sourceSha);
-              core.setOutput('source_branch', pr.base.ref);
-              core.setOutput('source_environment', match[1]);
-              core.setOutput('target_environment', 'dev');
-              core.setOutput('source_workflow', process.env.DEPLOY_WORKFLOW_FILE);
-              core.setOutput('wait_for_source_workflow', 'true');
-              core.setOutput('should_promote', 'true');
-              core.info(`Waiting for the merged ${headBranch} commit ${sourceSha} to deploy to Dev before merging its Pantheon Multidev.`);
-              return;
-            }
-
             const targetBranch = process.env.GITHUB_REF_NAME;
             let sourceBranch;
             let sourceEnvironment;
             let targetEnvironment;
             let sourceWorkflow;
 
-            if (targetBranch === devBranch && context.eventName === 'push') {
-              const before = context.payload.before;
-              if (!before || /^0+$/.test(before)) {
-                core.setOutput('should_promote', 'false');
-                core.info('No prior develop history is available to identify a direct Multidev merge; no Pantheon promotion is needed.');
-                return;
-              }
-              const { data: comparison } = await github.rest.repos.compareCommits({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                base: before,
-                head: context.sha,
-              });
-              let multidevBranch;
-              for (const commit of [...comparison.commits].reverse()) {
-                if ((commit.parents?.length ?? 0) < 2) continue;
-                const match = commit.commit.message.match(/(?:^|[\s'"/])((?:multidev|feature\/multidev)\/[a-z0-9][a-z0-9-]{0,10})(?:$|[\s'"/])/m);
-                if (!match) continue;
-                if (match[1] === process.env.AUTOPILOT_BRANCH) {
-                  core.info(`Ignoring ${match[1]}: its GitHub merge deploys directly to Pantheon Dev; no Pantheon Multidev merge is needed.`);
-                  continue;
-                }
-                const { data: associatedPRs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  commit_sha: commit.sha,
-                });
-                const cameFromPR = associatedPRs.some((pr) =>
-                  pr.merged_at && pr.base.ref === devBranch && pr.head.ref === match[1]
-                );
-                if (cameFromPR) {
-                  core.info(`The develop merge for ${match[1]} came from a pull request; the pull-request event handles the Pantheon Multidev merge.`);
-                  continue;
-                }
-                if (multidevBranch && multidevBranch !== match[1]) {
-                  core.setFailed('A single develop push contains merges from multiple Multidev branches; refusing to guess which Pantheon environment to merge.');
-                  return;
-                }
-                multidevBranch = match[1];
-              }
-              if (!multidevBranch) {
-                core.setOutput('should_promote', 'false');
-                core.info('No direct Multidev merge commit was found on develop; no Pantheon promotion is needed.');
-                return;
-              }
-              const match = multidevBranch.match(/^(?:multidev|feature\/multidev)\/([a-z0-9][a-z0-9-]{0,10})$/);
-              if (!match) {
-                core.setFailed(`Could not derive a valid Pantheon Multidev name from ${multidevBranch}.`);
-                return;
-              }
-              sourceBranch = devBranch;
-              sourceEnvironment = match[1];
-              targetEnvironment = 'dev';
-              sourceWorkflow = process.env.DEPLOY_WORKFLOW_FILE;
-              core.setOutput('source_sha', context.sha);
-              core.setOutput('source_branch', sourceBranch);
-              core.setOutput('source_environment', sourceEnvironment);
-              core.setOutput('target_environment', targetEnvironment);
-              core.setOutput('source_workflow', sourceWorkflow);
-              core.setOutput('wait_for_source_workflow', 'true');
-              core.setOutput('should_promote', 'true');
-              core.info(`Waiting for develop deployment ${context.sha} before merging Pantheon Multidev ${sourceEnvironment} to Dev.`);
-              return;
-            } else if (targetBranch === stagingBranch) {
+            if (targetBranch === stagingBranch) {
               sourceBranch = devBranch;
               sourceEnvironment = 'dev';
               targetEnvironment = 'test';
@@ -197,24 +110,13 @@ jobs:
             }
 
             const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
-            const { data: associatedPRs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+            const { data: comparison } = await github.rest.repos.compareCommits({
               owner,
               repo,
-              commit_sha: context.sha,
+              base: sourceBranch,
+              head: context.sha,
             });
-            const mergedPR = associatedPRs.find((pr) =>
-              pr.merged_at && pr.base.ref === targetBranch && pr.head.ref === sourceBranch
-            );
-            let sourceSha = mergedPR?.head.sha;
-            if (!sourceSha) {
-              const { data: comparison } = await github.rest.repos.compareCommits({
-                owner,
-                repo,
-                base: sourceBranch,
-                head: context.sha,
-              });
-              sourceSha = comparison.merge_base_commit?.sha;
-            }
+            const sourceSha = comparison.merge_base_commit?.sha;
             if (!sourceSha) {
               core.setFailed(`Could not identify the ${sourceBranch} commit included in ${targetBranch}.`);
               return;
