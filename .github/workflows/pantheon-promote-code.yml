@@ -22,6 +22,11 @@ on:
         required: false
         type: string
         default: main
+      autopilot_branch:
+        description: Autopilot source branch; its merge to development deploys directly and must not trigger a Pantheon Multidev merge.
+        required: false
+        type: string
+        default: multidev/autopilot
       deploy_workflow_file:
         description: Project workflow file that deploys the development branch.
         required: false
@@ -53,7 +58,6 @@ on:
 permissions:
   actions: read
   contents: read
-  pull-requests: read
 
 jobs:
   promote:
@@ -77,6 +81,7 @@ jobs:
           PRODUCTION_BRANCH: ${{ inputs.production_branch }}
           DEPLOY_WORKFLOW_FILE: ${{ inputs.deploy_workflow_file }}
           PROMOTION_WORKFLOW_FILE: ${{ inputs.promotion_workflow_file }}
+          AUTOPILOT_BRANCH: ${{ inputs.autopilot_branch }}
         with:
           script: |
             const devBranch = process.env.DEVELOPMENT_BRANCH;
@@ -131,6 +136,10 @@ jobs:
                 if ((commit.parents?.length ?? 0) < 2) continue;
                 const match = commit.commit.message.match(/(?:^|[\s'"/])((?:multidev|feature\/multidev)\/[a-z0-9][a-z0-9-]{0,10})(?:$|[\s'"/])/m);
                 if (!match) continue;
+                if (match[1] === process.env.AUTOPILOT_BRANCH) {
+                  core.info(`Ignoring ${match[1]}: its GitHub merge deploys directly to Pantheon Dev; no Pantheon Multidev merge is needed.`);
+                  continue;
+                }
                 const { data: associatedPRs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
