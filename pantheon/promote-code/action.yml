@@ -83,6 +83,15 @@ runs:
       with:
         php-version: '8.3'
 
+    - name: Prepare a clean Terminus install path
+      shell: bash
+      run: |
+        set -euo pipefail
+        rm -rf "$HOME/terminus"
+        if [[ -e /usr/local/bin/terminus || -L /usr/local/bin/terminus ]]; then
+          sudo rm -f /usr/local/bin/terminus
+        fi
+
     - name: Install and authenticate Terminus
       uses: pantheon-systems/terminus-github-actions@v1
       with:

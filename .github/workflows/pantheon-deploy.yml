@@ -117,7 +117,7 @@ jobs:
           done
 
       - name: Deploy code to Pantheon and wait for code sync
-        uses: padillaco/auto-deploy/pantheon/deploy@main
+        uses: padillaco/auto-deploy/pantheon/deploy@v1.5.4
         with:
           pantheon_site_id: ${{ inputs.pantheon_site_id }}
           pantheon_site_slug: ${{ inputs.pantheon_site_slug }}

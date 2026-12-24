@@ -223,7 +223,7 @@ jobs:
 
       - name: Promote Pantheon environment
         if: steps.context.outputs.should_promote == 'true'
-        uses: padillaco/auto-deploy/pantheon/promote-code@main
+        uses: padillaco/auto-deploy/pantheon/promote-code@v1.5.4
         with:
           pantheon_site_slug: ${{ inputs.pantheon_site_slug }}
           pantheon_machine_token: ${{ secrets.PANTHEON_MACHINE_TOKEN }}

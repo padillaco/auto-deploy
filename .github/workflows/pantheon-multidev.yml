@@ -78,7 +78,7 @@ jobs:
           fetch-depth: 0
 
       - name: Create or delete Pantheon Multidev
-        uses: padillaco/auto-deploy/pantheon/multidev@main
+        uses: padillaco/auto-deploy/pantheon/multidev@v1.5.4
         with:
           pantheon_site_slug: ${{ inputs.pantheon_site_slug }}
           pantheon_machine_token: ${{ secrets.PANTHEON_MACHINE_TOKEN }}
@@ -133,7 +133,7 @@ jobs:
 
       - name: Deploy code to the new environment and wait for code sync
         if: inputs.action == 'create'
-        uses: padillaco/auto-deploy/pantheon/deploy@main
+        uses: padillaco/auto-deploy/pantheon/deploy@v1.5.4
         with:
           pantheon_site_id: ${{ inputs.pantheon_site_id }}
           pantheon_site_slug: ${{ inputs.pantheon_site_slug }}

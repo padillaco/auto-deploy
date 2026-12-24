@@ -137,7 +137,7 @@ jobs:
           done
 
       - name: Push code to WP Engine
-        uses: padillaco/auto-deploy/wpengine/deploy@main
+        uses: padillaco/auto-deploy/wpengine/deploy@v1.5.4
         with:
           base_directory: ${{ inputs.base_directory }}
           destination_directory: ${{ inputs.destination_directory }}
